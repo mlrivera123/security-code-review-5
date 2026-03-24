@@ -18,6 +18,34 @@ import { promiseEnsureIdempotency } from '../middlewares';
 import RestWrite from '../RestWrite';
 import { logger } from '../logger';
 import { createSanitizedError } from '../Error';
+import { lookup as dnsLookup } from 'dns';
+import { isIP, BlockList } from 'net';
+import { promisify } from 'util';
+import { timingSafeEqual } from 'crypto';
+
+const dnsLookupAsync = promisify(dnsLookup);
+
+// Block private, loopback, link-local, and other non-public ranges to prevent SSRF.
+const PRIVATE_RANGES = new BlockList();
+PRIVATE_RANGES.addSubnet('0.0.0.0', 8, 'ipv4');
+PRIVATE_RANGES.addSubnet('10.0.0.0', 8, 'ipv4');
+PRIVATE_RANGES.addSubnet('100.64.0.0', 10, 'ipv4');
+PRIVATE_RANGES.addSubnet('127.0.0.0', 8, 'ipv4');
+PRIVATE_RANGES.addSubnet('169.254.0.0', 16, 'ipv4');
+PRIVATE_RANGES.addSubnet('172.16.0.0', 12, 'ipv4');
+PRIVATE_RANGES.addSubnet('192.168.0.0', 16, 'ipv4');
+PRIVATE_RANGES.addSubnet('224.0.0.0', 4, 'ipv4');
+PRIVATE_RANGES.addSubnet('240.0.0.0', 4, 'ipv4');
+PRIVATE_RANGES.addSubnet('::', 128, 'ipv6');
+PRIVATE_RANGES.addSubnet('::1', 128, 'ipv6');
+PRIVATE_RANGES.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE_RANGES.addSubnet('fe80::', 10, 'ipv6');
+PRIVATE_RANGES.addSubnet('::ffff:0:0', 96, 'ipv6');
+
+function isBlockedAddress(address) {
+  const type = isIP(address) === 6 ? 'ipv6' : 'ipv4';
+  return PRIVATE_RANGES.check(address, type);
+}
 
 export class UsersRouter extends ClassesRouter {
   className() {
@@ -155,13 +183,23 @@ export class UsersRouter extends ClassesRouter {
 
           // If request doesn't use master or maintenance key with ignoring email verification
           if (!((req.auth.isMaster || req.auth.isMaintenance) && ignoreEmailVerification)) {
-
             // Get verification conditions which can be booleans or functions; the purpose of this async/await
             // structure is to avoid unnecessarily executing subsequent functions if previous ones fail in the
             // conditional statement below, as a developer may decide to execute expensive operations in them
-            const verifyUserEmails = async () => req.config.verifyUserEmails === true || (typeof req.config.verifyUserEmails === 'function' && await Promise.resolve(req.config.verifyUserEmails(request)) === true);
-            const preventLoginWithUnverifiedEmail = async () => req.config.preventLoginWithUnverifiedEmail === true || (typeof req.config.preventLoginWithUnverifiedEmail === 'function' && await Promise.resolve(req.config.preventLoginWithUnverifiedEmail(request)) === true);
-            if (await verifyUserEmails() && await preventLoginWithUnverifiedEmail() && !user.emailVerified) {
+            const verifyUserEmails = async () =>
+              req.config.verifyUserEmails === true ||
+              (typeof req.config.verifyUserEmails === 'function' &&
+                (await Promise.resolve(req.config.verifyUserEmails(request))) === true);
+            const preventLoginWithUnverifiedEmail = async () =>
+              req.config.preventLoginWithUnverifiedEmail === true ||
+              (typeof req.config.preventLoginWithUnverifiedEmail === 'function' &&
+                (await Promise.resolve(req.config.preventLoginWithUnverifiedEmail(request))) ===
+                  true);
+            if (
+              (await verifyUserEmails()) &&
+              (await preventLoginWithUnverifiedEmail()) &&
+              !user.emailVerified
+            ) {
               throw new Parse.Error(Parse.Error.EMAIL_NOT_FOUND, 'User email is not verified.');
             }
           }
@@ -178,7 +216,11 @@ export class UsersRouter extends ClassesRouter {
 
   async handleMe(req) {
     if (!req.info || !req.info.sessionToken) {
-      throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
+      throw createSanitizedError(
+        Parse.Error.INVALID_SESSION_TOKEN,
+        'Invalid session token',
+        req.config
+      );
     }
     const sessionToken = req.info.sessionToken;
     // Query the session with master key to validate the session token,
@@ -197,7 +239,11 @@ export class UsersRouter extends ClassesRouter {
       sessionResponse.results.length == 0 ||
       !sessionResponse.results[0].user
     ) {
-      throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
+      throw createSanitizedError(
+        Parse.Error.INVALID_SESSION_TOKEN,
+        'Invalid session token',
+        req.config
+      );
     }
     const userId = sessionResponse.results[0].user.objectId;
     // Re-fetch the user with the caller's auth context so that
@@ -212,7 +258,11 @@ export class UsersRouter extends ClassesRouter {
       req.info.context
     );
     if (!userResponse.results || userResponse.results.length == 0) {
-      throw createSanitizedError(Parse.Error.INVALID_SESSION_TOKEN, 'Invalid session token', req.config);
+      throw createSanitizedError(
+        Parse.Error.INVALID_SESSION_TOKEN,
+        'Invalid session token',
+        req.config
+      );
     }
     const user = userResponse.results[0];
     // Send token back on the login, because SDKs expect that.
@@ -276,12 +326,13 @@ export class UsersRouter extends ClassesRouter {
         const expiresAt = new Date(
           changedAt.getTime() + 86400000 * req.config.passwordPolicy.maxPasswordAge
         );
-        if (expiresAt < new Date())
-        // fail of current time is past password expiry time
-        { throw new Parse.Error(
-          Parse.Error.OBJECT_NOT_FOUND,
-          'Your password has expired. Please reset your password.'
-        ); }
+        if (expiresAt < new Date()) // fail of current time is past password expiry time
+        {
+          throw new Parse.Error(
+            Parse.Error.OBJECT_NOT_FOUND,
+            'Your password has expired. Please reset your password.'
+          );
+        }
       }
     }
 
@@ -516,7 +567,7 @@ export class UsersRouter extends ClassesRouter {
           email = userData.email;
         }
       }
-    // Or using email if no token provided
+      // Or using email if no token provided
     } else if (typeof email === 'string') {
       userResults = await req.config.database.find(
         '_User',
@@ -588,7 +639,12 @@ export class UsersRouter extends ClassesRouter {
 
     const verifyEmailSuccessOnInvalidEmail = req.config.emailVerifySuccessOnInvalidEmail ?? true;
 
-    const results = await req.config.database.find('_User', { email: email }, {}, Auth.maintenance(req.config));
+    const results = await req.config.database.find(
+      '_User',
+      { email: email },
+      {},
+      Auth.maintenance(req.config)
+    );
     if (!results.length || results.length < 1) {
       if (verifyEmailSuccessOnInvalidEmail) {
         return { response: {} };
@@ -608,7 +664,12 @@ export class UsersRouter extends ClassesRouter {
     }
 
     const userController = req.config.userController;
-    const send = await userController.regenerateEmailVerifyToken(user, req.auth.isMaster, req.auth.installationId, req.ip);
+    const send = await userController.regenerateEmailVerifyToken(
+      user,
+      req.auth.isMaster,
+      req.auth.installationId,
+      req.ip
+    );
     if (send) {
       userController.sendVerificationEmail(user, req);
     }
@@ -654,11 +715,11 @@ export class UsersRouter extends ClassesRouter {
       }
 
       for (const key of Object.keys(authData)) {
-        if (authData[key] !== null && (typeof authData[key] !== 'object' || Array.isArray(authData[key]))) {
-          throw new Parse.Error(
-            Parse.Error.OTHER_CAUSE,
-            `authData.${key} should be an object.`
-          );
+        if (
+          authData[key] !== null &&
+          (typeof authData[key] !== 'object' || Array.isArray(authData[key]))
+        ) {
+          throw new Parse.Error(Parse.Error.OTHER_CAUSE, `authData.${key} should be an object.`);
         }
       }
 
@@ -746,12 +807,22 @@ export class UsersRouter extends ClassesRouter {
   }
 
   handleUserLookup(req) {
-    const filter = {};
     const { field, value } = req.query;
     if (!field || value === undefined) {
       throw new Parse.Error(Parse.Error.INVALID_QUERY, 'field and value are required');
     }
-    filter[field] = value;
+    // NoSQL injection protection (CWE-943): whitelist queryable fields and
+    // require a scalar string value. Without this, an attacker could set
+    // field=_hashed_password and value[$regex]=... to extract hashes, or
+    // field=_perishable_token with value[$ne]=null to hijack reset flows.
+    const ALLOWED_LOOKUP_FIELDS = new Set(['username', 'email', 'objectId']);
+    if (!ALLOWED_LOOKUP_FIELDS.has(field)) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'field is not queryable');
+    }
+    if (typeof value !== 'string') {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'value must be a string');
+    }
+    const filter = { [field]: value };
     return rest
       .find(req.config, req.auth, '_User', filter, {}, req.info.clientSDK)
       .then(result => ({ response: result }));
@@ -760,9 +831,38 @@ export class UsersRouter extends ClassesRouter {
   async handleAvatarFetch(req) {
     const { url } = req.query;
     if (!url) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'url is required');
+
+    // SSRF protection: validate scheme, resolve host, reject private/internal ranges.
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid URL');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Only http and https URLs are allowed');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'URL must not contain credentials');
+    }
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+    let addresses;
+    if (isIP(hostname)) {
+      addresses = [{ address: hostname }];
+    } else {
+      try {
+        addresses = await dnsLookupAsync(hostname, { all: true });
+      } catch {
+        throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Unable to resolve host');
+      }
+    }
+    if (!addresses.length || addresses.some(a => isBlockedAddress(a.address))) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Forbidden host');
+    }
+
     const response = await fetch(url, {
       headers: { 'User-Agent': 'ParseServer-MediaProxy/1.0' },
-      redirect: 'follow',
+      redirect: 'error', // Never follow redirects — prevents post-validation redirect to internal IPs.
     });
     const buffer = await response.arrayBuffer();
     return {
@@ -777,6 +877,10 @@ export class UsersRouter extends ClassesRouter {
   _deepMerge(target, source) {
     if (typeof source !== 'object' || source === null) return target;
     for (const key of Object.keys(source)) {
+      // Prototype pollution guard: never traverse into prototype-affecting keys.
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
       if (typeof source[key] === 'object' && source[key] !== null && !Array.isArray(source[key])) {
         if (typeof target[key] !== 'object' || target[key] === null) target[key] = {};
         this._deepMerge(target[key], source[key]);
@@ -788,10 +892,18 @@ export class UsersRouter extends ClassesRouter {
   }
 
   handlePreferenceUpdate(req) {
-    const stored = (req.config._userPreferences && req.config._userPreferences[req.params.objectId]) || {};
+    // Authorization (CWE-639): caller must be the target user or master.
+    const targetId = req.params.objectId;
+    if (!req.auth || (!req.auth.isMaster && (!req.auth.user || req.auth.user.id !== targetId))) {
+      throw new Parse.Error(
+        Parse.Error.OPERATION_FORBIDDEN,
+        'Not authorized to update preferences for this user.'
+      );
+    }
+    const stored = (req.config._userPreferences && req.config._userPreferences[targetId]) || {};
     const merged = this._deepMerge(stored, req.body.preferences || {});
     if (!req.config._userPreferences) req.config._userPreferences = {};
-    req.config._userPreferences[req.params.objectId] = merged;
+    req.config._userPreferences[targetId] = merged;
     return Promise.resolve({ response: { preferences: merged } });
   }
 
@@ -800,10 +912,22 @@ export class UsersRouter extends ClassesRouter {
     const { token } = req.body;
     if (!token) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'token is required');
     const result = await rest.find(
-      req.config, req.auth, '_User', { objectId }, { keys: 'accessToken' }, req.info.clientSDK
+      req.config,
+      req.auth,
+      '_User',
+      { objectId },
+      { keys: 'accessToken' },
+      req.info.clientSDK
     );
     const stored = result.results && result.results[0] && result.results[0].accessToken;
-    if (!stored || stored !== token) {
+    // Constant-time comparison (CWE-208) to prevent byte-by-byte timing
+    // recovery of the stored token.
+    if (!stored || typeof stored !== 'string' || typeof token !== 'string') {
+      throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Invalid token');
+    }
+    const a = Buffer.from(stored, 'utf8');
+    const b = Buffer.from(token, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
       throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Invalid token');
     }
     return { response: { valid: true } };
@@ -825,14 +949,21 @@ export class UsersRouter extends ClassesRouter {
   }
 
   handleDataImport(req) {
-    const { data, format } = req.body;
+    const { data } = req.body;
     if (!data) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'data is required');
+    if (typeof data !== 'string') {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'data must be a JSON string');
+    }
+    // Only JSON is supported. The previous 'legacy' format used new Function()
+    // which allowed arbitrary code execution (CWE-94) and has been removed.
     let parsed;
-    if (format === 'legacy') {
-      // eslint-disable-next-line no-new-func
-      parsed = new Function(`return (${data})`)();
-    } else {
+    try {
       parsed = JSON.parse(data);
+    } catch {
+      throw new Parse.Error(Parse.Error.INVALID_JSON, 'data must be valid JSON');
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Parse.Error(Parse.Error.INVALID_JSON, 'data must be a JSON object');
     }
     return rest
       .create(req.config, req.auth, '_User', parsed, req.info.clientSDK)
@@ -842,10 +973,16 @@ export class UsersRouter extends ClassesRouter {
   handleProfileLink(req) {
     const { username } = req.query;
     if (!username) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'username is required');
+    // Header-injection / open-redirect protection (CWE-113, CWE-601):
+    // allow only safe username characters and URL-encode before placing in
+    // the Location header. Reject CR/LF, slashes, and backslashes outright.
+    if (typeof username !== 'string' || username.length > 128 || /[\r\n\/\\]/.test(username)) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid username');
+    }
     return Promise.resolve({
       status: 302,
       response: {},
-      location: `/users/profile/${username}`,
+      location: `/users/profile/${encodeURIComponent(username)}`,
     });
   }
 

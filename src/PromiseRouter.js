@@ -12,12 +12,14 @@ import { inspect } from 'util';
 const Layer = require('router/lib/layer');
 
 function validateParameter(key, value) {
+  // Anchored patterns (CWE-20): without ^...$, inputs like "../foo" or
+  // "_User;drop" slip through because a substring matches.
   if (key == 'className') {
-    if (value.match(/_?[A-Za-z][A-Za-z_0-9]*/)) {
+    if (typeof value === 'string' && /^_?[A-Za-z][A-Za-z_0-9]*$/.test(value)) {
       return value;
     }
   } else if (key == 'objectId') {
-    if (value.match(/[A-Za-z0-9]+/)) {
+    if (typeof value === 'string' && /^[A-Za-z0-9]+$/.test(value)) {
       return value;
     }
   } else {

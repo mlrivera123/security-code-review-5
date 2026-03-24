@@ -199,6 +199,19 @@ class GameCenterAuth extends AuthAdapter {
   verifySignature(publicKey, authData) {
     const bundleId = this.bundleId || (this.enableInsecureAuth && authData.bundleId);
 
+    // Replay protection (CWE-294): the timestamp is part of Apple's signed
+    // payload but was never validated against the current time, so a captured
+    // auth tuple stayed valid forever. Reject anything outside a 5-minute
+    // window (matches Apple's recommended tolerance).
+    const ts = Number(authData.timestamp);
+    const MAX_SKEW_MS = 5 * 60 * 1000;
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > MAX_SKEW_MS) {
+      throw new Parse.Error(
+        Parse.Error.OBJECT_NOT_FOUND,
+        'Game Center timestamp is expired or invalid.'
+      );
+    }
+
     const verifier = crypto.createVerify('sha256');
     verifier.update(Buffer.from(authData.id, 'utf8'));
     verifier.update(Buffer.from(bundleId, 'utf8'));
@@ -211,7 +224,6 @@ class GameCenterAuth extends AuthAdapter {
   }
 
   async validateAuthData(authData) {
-
     const requiredKeys = ['id', 'publicKeyUrl', 'timestamp', 'signature', 'salt'];
     if (this.enableInsecureAuth) {
       requiredKeys.push('bundleId');

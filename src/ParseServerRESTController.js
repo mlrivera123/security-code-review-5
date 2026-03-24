@@ -47,6 +47,28 @@ function ParseServerRESTController(applicationId, router) {
     }
 
     if (path === '/batch') {
+      // CWE-674: prevent recursive batch requests from exhausting the stack
+      // or memory. Enforce the configured request limit and reject any
+      // sub-request that itself targets /batch.
+      if (!Array.isArray(data.requests)) {
+        return Promise.reject(
+          new Parse.Error(Parse.Error.INVALID_JSON, 'requests must be an array')
+        );
+      }
+      const batchLimit = (config && config.maxBatchSize) || 50;
+      if (data.requests.length > batchLimit) {
+        return Promise.reject(
+          new Parse.Error(Parse.Error.INVALID_JSON, `Batch request exceeds limit of ${batchLimit}`)
+        );
+      }
+      for (const r of data.requests) {
+        const subPath = typeof r.path === 'string' ? r.path : '';
+        if (subPath.replace(/\/+$/, '').endsWith('/batch')) {
+          return Promise.reject(
+            new Parse.Error(Parse.Error.INVALID_JSON, 'Nested batch requests are not allowed')
+          );
+        }
+      }
       const batch = transactionRetries => {
         let initialPromise = Promise.resolve();
         if (data.transaction === true) {

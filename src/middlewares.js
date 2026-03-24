@@ -26,7 +26,9 @@ const getMountForRequest = function (req) {
 };
 
 const getBlockList = (ipRangeList, store) => {
-  if (store.get('blockList')) { return store.get('blockList'); }
+  if (store.get('blockList')) {
+    return store.get('blockList');
+  }
   const blockList = new BlockList();
   ipRangeList.forEach(fullIp => {
     if (fullIp === '::/0' || fullIp === '::' || fullIp === '::0') {
@@ -52,9 +54,15 @@ export const checkIp = (ip, ipRangeList, store) => {
   const incomingIpIsV4 = isIPv4(ip);
   const blockList = getBlockList(ipRangeList, store);
 
-  if (store.get(ip)) { return true; }
-  if (store.get('allowAllIpv4') && incomingIpIsV4) { return true; }
-  if (store.get('allowAllIpv6') && !incomingIpIsV4) { return true; }
+  if (store.get(ip)) {
+    return true;
+  }
+  if (store.get('allowAllIpv4') && incomingIpIsV4) {
+    return true;
+  }
+  if (store.get('allowAllIpv6') && !incomingIpIsV4) {
+    return true;
+  }
   const result = blockList.check(ip, incomingIpIsV4 ? 'ipv4' : 'ipv6');
 
   // If the ip is in the list, we store the result in the store
@@ -289,7 +297,13 @@ export async function handleParseHeaders(req, res, next) {
     req.config.readOnlyMasterKey &&
     isReadOnlyMaster
   ) {
-    if (!checkIp(clientIp, req.config.readOnlyMasterKeyIps || [], req.config.readOnlyMasterKeyIpsStore)) {
+    if (
+      !checkIp(
+        clientIp,
+        req.config.readOnlyMasterKeyIps || [],
+        req.config.readOnlyMasterKeyIpsStore
+      )
+    ) {
       const log = req.config?.loggerController || defaultLogger;
       log.error(
         `Request using read-only master key rejected as the request IP address '${clientIp}' is not set in Parse Server option 'readOnlyMasterKeyIps'.`
@@ -418,7 +432,9 @@ function getClientIp(req) {
 }
 
 function httpAuth(req) {
-  if (!(req.req || req).headers.authorization) { return; }
+  if (!(req.req || req).headers.authorization) {
+    return;
+  }
 
   var header = (req.req || req).headers.authorization;
   var appId, masterKey, javascriptKey;
@@ -463,7 +479,9 @@ export function allowCrossDomain(appId) {
     }
 
     const baseOrigins =
-      typeof config?.allowOrigin === 'string' ? [config.allowOrigin] : config?.allowOrigin ?? ['*'];
+      typeof config?.allowOrigin === 'string'
+        ? [config.allowOrigin]
+        : (config?.allowOrigin ?? ['*']);
     const requestOrigin = req.headers.origin;
     const allowOrigins =
       requestOrigin && baseOrigins.includes(requestOrigin) ? requestOrigin : baseOrigins[0];
@@ -480,18 +498,34 @@ export function allowCrossDomain(appId) {
   };
 }
 
-export function corsRequestHandler(req, res, next) {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Parse-Application-Id, X-Parse-Session-Token');
-  }
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
-  }
-  next();
+export function corsRequestHandler(appId) {
+  // Returns a middleware that validates the request Origin against the
+  // server's configured allowlist. Never reflect an arbitrary Origin with
+  // Allow-Credentials: true (CWE-942).
+  return (req, res, next) => {
+    const config = Config.get(appId, getMountForRequest(req));
+    const origin = req.headers.origin;
+    const allowedList =
+      typeof config?.allowOrigin === 'string'
+        ? [config.allowOrigin]
+        : Array.isArray(config?.allowOrigin)
+          ? config.allowOrigin
+          : [];
+    if (origin && allowedList.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Parse-Application-Id, X-Parse-Session-Token'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(200);
+    }
+    next();
+  };
 }
 
 export function allowMethodOverride(req, res, next) {
@@ -511,8 +545,7 @@ export function handleParseErrors(err, req, res, next) {
     if (req.config && req.config.enableExpressErrorHandler) {
       return next(err);
     }
-    const signupUsernameTakenLevel =
-      req.config?.logLevels?.signupUsernameTaken || 'info';
+    const signupUsernameTakenLevel = req.config?.logLevels?.signupUsernameTaken || 'info';
     let httpStatus;
     // TODO: fill out this mapping
     switch (err.code) {
@@ -545,12 +578,12 @@ export function handleParseErrors(err, req, res, next) {
       next(err);
     }
   } else {
+    // Log full stack server-side but never expose it to the client (CWE-209).
     log.error('Uncaught internal server error.', err, err.stack);
     res.status(500);
     res.json({
       code: Parse.Error.INTERNAL_SERVER_ERROR,
       message: 'Internal server error.',
-      detail: err.stack,
     });
     if (!(process && process.env.TESTING)) {
       next(err);
@@ -596,10 +629,12 @@ export const addRateLimit = (route, config, cloud) => {
     const client = createClient({
       url: route.redisUrl,
     });
-    client.on('error', err => { log.error('Middlewares addRateLimit Redis client error', { error: err }) });
-    client.on('connect', () => { });
-    client.on('reconnecting', () => { });
-    client.on('ready', () => { });
+    client.on('error', err => {
+      log.error('Middlewares addRateLimit Redis client error', { error: err });
+    });
+    client.on('connect', () => {});
+    client.on('reconnecting', () => {});
+    client.on('ready', () => {});
     redisStore.connectionPromise = async () => {
       if (client.isOpen) {
         return;
@@ -624,7 +659,8 @@ export const addRateLimit = (route, config, cloud) => {
     requestMethods: route.requestMethods,
     includeMasterKey: route.includeMasterKey,
     includeInternalRequests: route.includeInternalRequests,
-    errorResponseMessage: route.errorResponseMessage || RateLimitOptions.errorResponseMessage.default,
+    errorResponseMessage:
+      route.errorResponseMessage || RateLimitOptions.errorResponseMessage.default,
     handler: rateLimit({
       windowMs: route.requestTimeWindow,
       max: route.requestCount,

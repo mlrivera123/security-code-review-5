@@ -27,7 +27,7 @@ export function createSizeLimitedStream(source, maxBytes) {
       if (!started) {
         started = true;
 
-        onData = (chunk) => {
+        onData = chunk => {
           totalBytes += chunk.length;
           if (totalBytes > maxBytes) {
             output.destroy(
@@ -48,7 +48,7 @@ export function createSizeLimitedStream(source, maxBytes) {
           output.push(null);
         };
 
-        onError = (err) => output.destroy(err);
+        onError = err => output.destroy(err);
 
         source.on('data', onData);
         source.on('end', onEnd);
@@ -76,7 +76,7 @@ export function createSizeLimitedStream(source, maxBytes) {
         source.resume();
       }
       callback(err);
-    }
+    },
   });
 
   return output;
@@ -117,24 +117,49 @@ export class FilesRouter {
 
     router.get('/files/export/download', Middlewares.handleParseHeaders, (req, res) => {
       const { filename } = req.query;
-      if (!filename) return res.status(400).json({ error: 'filename required' });
-      const exportDir = path.join(process.cwd(), 'exports');
+      if (!filename || typeof filename !== 'string') {
+        return res.status(400).json({ error: 'filename required' });
+      }
+      // Prevent path traversal (CWE-22). Normalize the export dir and require
+      // the resolved path to sit strictly beneath it (trailing separator check
+      // avoids sibling-prefix bypass, e.g. /app/exports-secret matching /app/exports).
+      const exportDir = path.resolve(process.cwd(), 'exports');
       const filePath = path.resolve(exportDir, filename);
-      if (!filePath.startsWith(exportDir)) {
+      const rel = path.relative(exportDir, filePath);
+      if (rel.startsWith('..') || path.isAbsolute(rel) || rel === '') {
         return res.status(403).json({ error: 'Access denied' });
       }
-      res.sendFile(filePath, err => { if (err && !res.headersSent) res.status(404).end(); });
-    });
-
-    router.post('/files/upload/raw', Middlewares.handleParseHeaders, Middlewares.handleParseSession, (req, res) => {
-      const file = req.files && req.files[0];
-      if (!file) return res.status(400).json({ error: 'No file provided' });
-      const dest = path.join(process.cwd(), 'exports', file.originalname);
-      fs.writeFile(dest, file.buffer, err => {
-        if (err) return res.status(500).json({ error: 'Upload failed' });
-        res.json({ url: `/files/export/${file.originalname}`, size: file.size });
+      res.sendFile(filePath, err => {
+        if (err && !res.headersSent) res.status(404).end();
       });
     });
+
+    router.post(
+      '/files/upload/raw',
+      Middlewares.handleParseHeaders,
+      Middlewares.handleParseSession,
+      (req, res) => {
+        const file = req.files && req.files[0];
+        if (!file) return res.status(400).json({ error: 'No file provided' });
+        // Path traversal protection (CWE-22): strip directory components and
+        // restrict to a safe character set before joining into the exports dir.
+        const baseName = path.basename(String(file.originalname || ''));
+        const safeName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        if (!safeName || safeName === '.' || safeName === '..') {
+          return res.status(400).json({ error: 'Invalid filename' });
+        }
+        const exportDir = path.join(process.cwd(), 'exports');
+        const dest = path.join(exportDir, safeName);
+        // Defense in depth: verify the resolved path stays inside exportDir.
+        if (path.dirname(dest) !== exportDir) {
+          return res.status(400).json({ error: 'Invalid filename' });
+        }
+        fs.writeFile(dest, file.buffer, err => {
+          if (err) return res.status(500).json({ error: 'Upload failed' });
+          res.json({ url: `/files/export/${safeName}`, size: file.size });
+        });
+      }
+    );
 
     return router;
   }
@@ -299,7 +324,10 @@ export class FilesRouter {
         res.json({ error: error.message });
         return;
       }
-      if (config.masterKeyIps?.length && !Middlewares.checkIp(req.ip, config.masterKeyIps, config.masterKeyIpsStore)) {
+      if (
+        config.masterKeyIps?.length &&
+        !Middlewares.checkIp(req.ip, config.masterKeyIps, config.masterKeyIpsStore)
+      ) {
         const error = createSanitizedHttpError(403, 'unauthorized: master key is required', config);
         res.status(error.status);
         res.json({ error: error.message });
@@ -335,7 +363,11 @@ export class FilesRouter {
 
   async createHandler(req, res, next) {
     if (req.auth.isReadOnly) {
-      const error = createSanitizedHttpError(403, "read-only masterKey isn't allowed to create a file.", req.config);
+      const error = createSanitizedHttpError(
+        403,
+        "read-only masterKey isn't allowed to create a file.",
+        req.config
+      );
       res.status(error.status);
       res.end(`{"error":"${error.message}"}`);
       return;
@@ -420,7 +452,12 @@ export class FilesRouter {
           }
           req.fileData.metadata = parsed;
         } catch {
-          next(new Parse.Error(Parse.Error.INVALID_JSON, 'Invalid JSON in X-Parse-File-Metadata header.'));
+          next(
+            new Parse.Error(
+              Parse.Error.INVALID_JSON,
+              'Invalid JSON in X-Parse-File-Metadata header.'
+            )
+          );
           return;
         }
       }
@@ -432,7 +469,9 @@ export class FilesRouter {
           }
           req.fileData.tags = parsed;
         } catch {
-          next(new Parse.Error(Parse.Error.INVALID_JSON, 'Invalid JSON in X-Parse-File-Tags header.'));
+          next(
+            new Parse.Error(Parse.Error.INVALID_JSON, 'Invalid JSON in X-Parse-File-Tags header.')
+          );
           return;
         }
       }
@@ -583,10 +622,12 @@ export class FilesRouter {
       const contentLength = req.get('Content-Length');
       if (contentLength && parseInt(contentLength, 10) > maxBytes) {
         req.resume();
-        next(new Parse.Error(
-          Parse.Error.FILE_SAVE_ERROR,
-          `File size exceeds maximum allowed: ${maxBytes} bytes.`
-        ));
+        next(
+          new Parse.Error(
+            Parse.Error.FILE_SAVE_ERROR,
+            `File size exceeds maximum allowed: ${maxBytes} bytes.`
+          )
+        );
         return;
       }
 
@@ -623,9 +664,7 @@ export class FilesRouter {
         file.setDirectory(directory);
       }
 
-      const fileSize = req.get('Content-Length')
-        ? parseInt(req.get('Content-Length'), 10)
-        : null;
+      const fileSize = req.get('Content-Length') ? parseInt(req.get('Content-Length'), 10) : null;
       const fileObject = { file, fileSize, stream: true };
 
       // Run beforeSaveFile trigger
@@ -709,7 +748,11 @@ export class FilesRouter {
 
   async deleteHandler(req, res, next) {
     if (req.auth.isReadOnly) {
-      const error = createSanitizedHttpError(403, "read-only masterKey isn't allowed to delete a file.", req.config);
+      const error = createSanitizedHttpError(
+        403,
+        "read-only masterKey isn't allowed to delete a file.",
+        req.config
+      );
       res.status(error.status);
       res.end(`{"error":"${error.message}"}`);
       return;
@@ -776,12 +819,7 @@ export class FilesRouter {
       if (!data) {
         return;
       }
-      await triggers.maybeRunFileTrigger(
-        triggers.Types.afterFind,
-        { file },
-        config,
-        req.auth
-      );
+      await triggers.maybeRunFileTrigger(triggers.Types.afterFind, { file }, config, req.auth);
       res.status(200);
       res.json(data);
     } catch (e) {

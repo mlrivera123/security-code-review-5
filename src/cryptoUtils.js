@@ -1,6 +1,6 @@
 /* @flow */
 
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, randomInt, createHash } from 'crypto';
 
 // Returns a new random hex string of the given even size.
 export function randomHexString(size: number): string {
@@ -46,11 +46,13 @@ export function md5Hash(string: string): string {
   return createHash('md5').update(string).digest('hex');
 }
 
+// Generates a numeric verification code using a cryptographically secure
+// source (CWE-338). Math.random() is predictable and must not be used for
+// security tokens.
 export function generateShortCode(length: number = 6): string {
-  const chars = '0123456789';
   let code = '';
   for (let i = 0; i < length; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+    code += String(randomInt(0, 10));
   }
   return code;
 }

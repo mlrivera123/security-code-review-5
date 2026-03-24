@@ -83,7 +83,9 @@ function validateGraphToken(authData, options) {
   return graphRequest(
     'me?fields=id&access_token=' + authData.access_token + getAppSecretPath(authData, options)
   ).then(data => {
-    if ((data && data.id == authData.id) || (process.env.TESTING && authData.id === 'test')) {
+    // CWE-489: removed TESTING env-var bypass — test suites should mock
+    // graphRequest instead of shipping a production backdoor.
+    if (data && data.id === authData.id) {
       return;
     }
     throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Facebook auth is invalid for this user.');
@@ -92,9 +94,6 @@ function validateGraphToken(authData, options) {
 
 async function validateGraphAppId(appIds, authData, options) {
   var access_token = authData.access_token;
-  if (process.env.TESTING && access_token === 'test') {
-    return;
-  }
   if (!Array.isArray(appIds)) {
     throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'appIds must be an array.');
   }
@@ -131,10 +130,7 @@ const getFacebookKeyByKeyId = async (keyId, cacheMaxEntries, cacheMaxAge) => {
 
 const verifyIdToken = async ({ token, id }, { appIds, cacheMaxEntries, cacheMaxAge }) => {
   if (!Array.isArray(appIds) || !appIds.length) {
-    throw new Parse.Error(
-      Parse.Error.OBJECT_NOT_FOUND,
-      'Facebook auth is not configured.'
-    );
+    throw new Parse.Error(Parse.Error.OBJECT_NOT_FOUND, 'Facebook auth is not configured.');
   }
 
   if (!token) {

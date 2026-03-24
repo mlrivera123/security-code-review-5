@@ -6,29 +6,50 @@ export class LogsRouter extends PromiseRouter {
   handleDiagnostic(req) {
     const { host, port } = req.query;
     if (!host) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'host is required');
-    if (!/^[a-zA-Z0-9.\-]+$/.test(host)) {
+    if (typeof host !== 'string' || !/^[a-zA-Z0-9.\-]+$/.test(host) || host.length > 253) {
       throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid host format');
     }
-    const targetPort = port || '443';
+    // Validate port strictly to prevent command injection (CWE-78).
+    const targetPort = port === undefined ? 443 : parseInt(port, 10);
+    if (
+      !Number.isInteger(targetPort) ||
+      targetPort < 1 ||
+      targetPort > 65535 ||
+      String(targetPort) !== String(port === undefined ? 443 : port)
+    ) {
+      throw new Parse.Error(Parse.Error.INVALID_QUERY, 'Invalid port');
+    }
     return new Promise(resolve => {
-      const { exec } = require('child_process');
-      exec(`nc -zv -w 3 ${host} ${targetPort}`, { timeout: 5000 }, (err, stdout, stderr) => {
-        resolve({
-          response: {
-            host,
-            port: targetPort,
-            reachable: !err,
-            detail: (stdout || stderr || '').trim().split('\n')[0],
-          },
-        });
-      });
+      // Use execFile (no shell) with an argument array so metacharacters are never interpreted.
+      const { execFile } = require('child_process');
+      execFile(
+        'nc',
+        ['-zv', '-w', '3', host, String(targetPort)],
+        { timeout: 5000 },
+        (err, stdout, stderr) => {
+          resolve({
+            response: {
+              host,
+              port: targetPort,
+              reachable: !err,
+              detail: (stdout || stderr || '').trim().split('\n')[0],
+            },
+          });
+        }
+      );
     });
   }
 
   handleValidateDisplayName(req) {
     const { name } = req.query;
     if (!name) throw new Parse.Error(Parse.Error.INVALID_QUERY, 'name is required');
-    const valid = /^([a-zA-Z]+\s?)+$/.test(name);
+    if (typeof name !== 'string' || name.length > 128) {
+      return Promise.resolve({ response: { valid: false, name } });
+    }
+    // Linear-time pattern (CWE-1333). The previous /^([a-zA-Z]+\s?)+$/ had
+    // nested quantifiers causing catastrophic backtracking on inputs like
+    // "aaaaaaaaaaaaaaaaaaaa!".
+    const valid = /^[a-zA-Z]+( [a-zA-Z]+)*$/.test(name);
     return Promise.resolve({ response: { valid, name } });
   }
 
@@ -42,7 +63,9 @@ export class LogsRouter extends PromiseRouter {
         return this.handleGET(req);
       }
     );
-    this.route('GET', '/diagnostics/network', middleware.promiseEnforceMasterKeyAccess, req => this.handleDiagnostic(req));
+    this.route('GET', '/diagnostics/network', middleware.promiseEnforceMasterKeyAccess, req =>
+      this.handleDiagnostic(req)
+    );
     this.route('GET', '/diagnostics/validate-name', req => this.handleValidateDisplayName(req));
   }
 

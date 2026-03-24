@@ -181,12 +181,20 @@ const toPostgresSchema = schema => {
   return schema;
 };
 
-const isArrayIndex = (arrayIndex) => Array.from(arrayIndex).every(c => c >= '0' && c <= '9');
+const isArrayIndex = arrayIndex => Array.from(arrayIndex).every(c => c >= '0' && c <= '9');
+
+const PROHIBITED_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const handleDotFields = object => {
   Object.keys(object).forEach(fieldName => {
     if (fieldName.indexOf('.') > -1) {
       const components = fieldName.split('.');
+      // Prototype-pollution guard (CWE-1321): reject any dotted path that
+      // would traverse into __proto__/constructor/prototype.
+      if (components.some(c => PROHIBITED_PATH_KEYS.has(c))) {
+        delete object[fieldName];
+        return;
+      }
       const first = components.shift();
       object[first] = object[first] || {};
       let currentObj = object[first];
@@ -661,11 +669,13 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       const distance = fieldValue.$maxDistance;
       const distanceInKM = distance * 6371 * 1000;
       patterns.push(
-        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${index + 2
+        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${
+          index + 2
         })::geometry) <= $${index + 3}`
       );
       sorts.push(
-        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${index + 2
+        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${
+          index + 2
         })::geometry) ASC`
       );
       values.push(fieldName, point.longitude, point.latitude, distanceInKM);
@@ -713,7 +723,8 @@ const buildWhereClause = ({ schema, query, index, caseInsensitive }): WhereClaus
       }
       const distanceInKM = distance * 6371 * 1000;
       patterns.push(
-        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${index + 2
+        `ST_DistanceSphere($${index}:name::geometry, POINT($${index + 1}, $${
+          index + 2
         })::geometry) <= $${index + 3}`
       );
       values.push(fieldName, point.longitude, point.latitude, distanceInKM);
@@ -913,7 +924,7 @@ export class PostgresStorageAdapter implements StorageAdapter {
 
     const { client, pgp } = createClient(uri, options);
     this._client = client;
-    this._onchange = () => { };
+    this._onchange = () => {};
     this._pgp = pgp;
     this._uuid = uuidv4();
     this.canSortOnJoinTables = false;
@@ -1054,7 +1065,8 @@ export class PostgresStorageAdapter implements StorageAdapter {
         }
       } catch (e) {
         // pg-promise use Batch error see https://github.com/vitaly-t/spex/blob/e572030f261be1a8e9341fc6f637e36ad07f5231/src/errors/batch.js#L59
-        const columnDoesNotExistError = e.getErrors && e.getErrors()[0] && e.getErrors()[0].code === '42703';
+        const columnDoesNotExistError =
+          e.getErrors && e.getErrors()[0] && e.getErrors()[0].code === '42703';
         // Specific case when the column does not exist
         if (columnDoesNotExistError) {
           // If the disableIndexFieldValidation is true, we should ignore the error
@@ -1519,7 +1531,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
           err.underlyingError = error;
           if (error.constraint) {
             // Check for authData unique index violations first
-            const authDataMatch = error.constraint.match(/_User_unique_authData_([a-zA-Z0-9_]+)_id/);
+            const authDataMatch = error.constraint.match(
+              /_User_unique_authData_([a-zA-Z0-9_]+)_id/
+            );
             if (authDataMatch) {
               err.userInfo = { duplicated_field: `_auth_data_${authDataMatch[1]}` };
             } else {
@@ -1695,14 +1709,16 @@ export class PostgresStorageAdapter implements StorageAdapter {
         index += 2;
       } else if (fieldValue.__op === 'Remove') {
         updatePatterns.push(
-          `$${index}:name = array_remove(COALESCE($${index}:name, '[]'::jsonb), $${index + 1
+          `$${index}:name = array_remove(COALESCE($${index}:name, '[]'::jsonb), $${
+            index + 1
           }::jsonb)`
         );
         values.push(fieldName, JSON.stringify(fieldValue.objects));
         index += 2;
       } else if (fieldValue.__op === 'AddUnique') {
         updatePatterns.push(
-          `$${index}:name = array_add_unique(COALESCE($${index}:name, '[]'::jsonb), $${index + 1
+          `$${index}:name = array_add_unique(COALESCE($${index}:name, '[]'::jsonb), $${
+            index + 1
           }::jsonb)`
         );
         values.push(fieldName, JSON.stringify(fieldValue.objects));
@@ -1782,7 +1798,10 @@ export class PostgresStorageAdapter implements StorageAdapter {
               .map(c => {
                 const amount = fieldValue[c].amount;
                 if (typeof amount !== 'number') {
-                  throw new Parse.Error(Parse.Error.INVALID_JSON, 'incrementing must provide a number');
+                  throw new Parse.Error(
+                    Parse.Error.INVALID_JSON,
+                    'incrementing must provide a number'
+                  );
                 }
                 incrementValues.push(amount);
                 const amountIndex = index + incrementValues.length;
@@ -1821,7 +1840,8 @@ export class PostgresStorageAdapter implements StorageAdapter {
           updateObject = `COALESCE($${index}:name, '{}'::jsonb)`;
         }
         updatePatterns.push(
-          `$${index}:name = (${updateObject} ${deletePatterns} ${incrementPatterns} || $${index + 1 + incrementValues.length + keysToDelete.length
+          `$${index}:name = (${updateObject} ${deletePatterns} ${incrementPatterns} || $${
+            index + 1 + incrementValues.length + keysToDelete.length
           }::jsonb )`
         );
         values.push(fieldName, ...incrementValues, ...keysToDelete, JSON.stringify(fieldValue));
@@ -1872,7 +1892,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
           );
           err.underlyingError = error;
           if (error.constraint) {
-            const authDataMatch = error.constraint.match(/_User_unique_authData_([a-zA-Z0-9_]+)_id/);
+            const authDataMatch = error.constraint.match(
+              /_User_unique_authData_([a-zA-Z0-9_]+)_id/
+            );
             if (authDataMatch) {
               err.userInfo = { duplicated_field: `_auth_data_${authDataMatch[1]}` };
             } else {
@@ -2134,10 +2156,7 @@ export class PostgresStorageAdapter implements StorageAdapter {
     const indexName = `_User_unique_authData_${provider}_id`;
     const qs = `CREATE UNIQUE INDEX IF NOT EXISTS $1:name ON "_User" (("authData"->$2::text->>'id')) WHERE "authData"->$2::text->>'id' IS NOT NULL`;
     await this._client.none(qs, [indexName, provider]).catch(error => {
-      if (
-        error.code === PostgresDuplicateRelationError &&
-        error.message.includes(indexName)
-      ) {
+      if (error.code === PostgresDuplicateRelationError && error.message.includes(indexName)) {
         // Index already exists. Ignore error.
       } else if (
         error.code === PostgresUniqueIndexViolationError &&
@@ -2314,7 +2333,8 @@ export class PostgresStorageAdapter implements StorageAdapter {
                     groupByFields.push(`"${source}"`);
                   }
                   columns.push(
-                    `EXTRACT(${mongoAggregateToPostgres[operation]
+                    `EXTRACT(${
+                      mongoAggregateToPostgres[operation]
                     } FROM $${index}:name AT TIME ZONE 'UTC')::integer AS $${index + 1}:name`
                   );
                   values.push(source, alias);
@@ -2791,17 +2811,19 @@ function literalizeRegexPart(s: string) {
   }
 
   // Remove problematic chars from remaining text
-  return s
-    // Remove all instances of \Q and \E
-    .replace(/([^\\])(\\E)/, '$1')
-    .replace(/([^\\])(\\Q)/, '$1')
-    .replace(/^\\E/, '')
-    .replace(/^\\Q/, '')
-    // Ensure even number of single quote sequences by adding an extra single quote if needed;
-    // this ensures that every single quote is escaped
-    .replace(/'+/g, match => {
-      return match.length % 2 === 0 ? match : match + "'";
-    });
+  return (
+    s
+      // Remove all instances of \Q and \E
+      .replace(/([^\\])(\\E)/, '$1')
+      .replace(/([^\\])(\\Q)/, '$1')
+      .replace(/^\\E/, '')
+      .replace(/^\\Q/, '')
+      // Ensure even number of single quote sequences by adding an extra single quote if needed;
+      // this ensures that every single quote is escaped
+      .replace(/'+/g, match => {
+        return match.length % 2 === 0 ? match : match + "'";
+      })
+  );
 }
 
 var GeoPointCoder = {

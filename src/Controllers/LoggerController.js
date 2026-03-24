@@ -61,13 +61,46 @@ export class LoggerController extends AdaptableController {
   }
 
   maskSensitive(argArray) {
+    // CWE-532: redact all credential-bearing fields, not just 'password'.
+    const SENSITIVE_BODY_KEYS = new Set([
+      'password',
+      'sessionToken',
+      '_SessionToken',
+      'authData',
+      '_hashed_password',
+      '_perishable_token',
+      '_email_verify_token',
+      'access_token',
+      'refresh_token',
+      'masterKey',
+      '_MasterKey',
+    ]);
+    const SENSITIVE_HEADER_KEYS = new Set([
+      'x-parse-master-key',
+      'x-parse-session-token',
+      'x-parse-maintenance-key',
+      'authorization',
+      'cookie',
+    ]);
+    const redactObject = (obj, sensitiveSet, lowercase = false) => {
+      for (const key of Object.keys(obj)) {
+        const cmp = lowercase ? key.toLowerCase() : key;
+        if (sensitiveSet.has(cmp)) {
+          obj[key] = '********';
+        }
+      }
+    };
+
     return argArray.map(e => {
       if (!e) {
         return e;
       }
 
       if (typeof e === 'string') {
-        return e.replace(/(password".?:.?")[^"]*"/g, '$1********"');
+        return e
+          .replace(/(password".?:.?")[^"]*"/g, '$1********"')
+          .replace(/(sessionToken".?:.?")[^"]*"/g, '$1********"')
+          .replace(/(access_token".?:.?")[^"]*"/g, '$1********"');
       }
       // else it is an object...
 
@@ -88,22 +121,16 @@ export class LoggerController extends AdaptableController {
         }
       }
 
-      if (e.body) {
-        for (const key of Object.keys(e.body)) {
-          if (key === 'password') {
-            e.body[key] = '********';
-            break;
-          }
-        }
+      if (e.body && typeof e.body === 'object') {
+        redactObject(e.body, SENSITIVE_BODY_KEYS);
       }
 
-      if (e.params) {
-        for (const key of Object.keys(e.params)) {
-          if (key === 'password') {
-            e.params[key] = '********';
-            break;
-          }
-        }
+      if (e.params && typeof e.params === 'object') {
+        redactObject(e.params, SENSITIVE_BODY_KEYS);
+      }
+
+      if (e.headers && typeof e.headers === 'object') {
+        redactObject(e.headers, SENSITIVE_HEADER_KEYS, true);
       }
 
       return e;

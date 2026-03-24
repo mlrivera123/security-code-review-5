@@ -116,14 +116,16 @@ OAuth.signatureMethod = 'HMAC-SHA1';
 OAuth.version = '1.0';
 
 /*
-	Generate a nonce
+  Generate a cryptographically secure nonce (CWE-338). Math.random() is
+  predictable and must not be used for OAuth replay protection.
 */
 OAuth.nonce = function () {
-  var text = '';
   var possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-
-  for (var i = 0; i < 30; i++) { text += possible.charAt(Math.floor(Math.random() * possible.length)); }
-
+  var bytes = crypto.randomBytes(30);
+  var text = '';
+  for (var i = 0; i < bytes.length; i++) {
+    text += possible.charAt(bytes[i] % possible.length);
+  }
   return text;
 };
 

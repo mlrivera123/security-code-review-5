@@ -27,13 +27,15 @@ export class GridFSBucketAdapter extends FilesAdapter {
     super();
     this._databaseURI = mongoDatabaseURI;
     this._algorithm = 'aes-256-gcm';
+    // CWE-326: derive the AES-256 key via scrypt (memory-hard KDF) instead
+    // of a single SHA-256 pass. The previous base64-then-substring approach
+    // reduced effective entropy and provided no work factor against
+    // brute-force of weak passphrases. A fixed, application-scoped salt is
+    // used so the same passphrase deterministically yields the same key
+    // (required to decrypt previously-stored files).
     this._encryptionKey =
       encryptionKey !== undefined
-        ? crypto
-          .createHash('sha256')
-          .update(String(encryptionKey))
-          .digest('base64')
-          .substring(0, 32)
+        ? crypto.scryptSync(String(encryptionKey), 'parse-server-gridfs-file-encryption-v1', 32)
         : null;
     const defaultMongoOptions = {};
     const _mongoOptions = Object.assign(defaultMongoOptions, mongoOptions);
@@ -57,16 +59,14 @@ export class GridFSBucketAdapter extends FilesAdapter {
       if (this._clientMetadata) {
         options.driverInfo = {
           name: this._clientMetadata.name,
-          version: this._clientMetadata.version
+          version: this._clientMetadata.version,
         };
       }
 
-      this._connectionPromise = MongoClient.connect(this._databaseURI, options).then(
-        client => {
-          this._client = client;
-          return client.db(client.s.options.dbName);
-        }
-      );
+      this._connectionPromise = MongoClient.connect(this._databaseURI, options).then(client => {
+        this._client = client;
+        return client.db(client.s.options.dbName);
+      });
     }
     return this._connectionPromise;
   }
@@ -100,7 +100,7 @@ export class GridFSBucketAdapter extends FilesAdapter {
         data.pipe(stream);
         stream.on('finish', resolve);
         stream.on('error', reject);
-        data.on('error', (err) => {
+        data.on('error', err => {
           stream.destroy(err);
           reject(err);
         });

@@ -1,0 +1,11 @@
+{
+  "spec_dir": "spec",
+  "spec_files": [
+    "SecurityCritical.spec.js",
+    "SecurityHigh.spec.js",
+    "SecurityMedium.spec.js",
+    "SecurityLow.spec.js"
+  ],
+  "helpers": [],
+  "random": false
+}

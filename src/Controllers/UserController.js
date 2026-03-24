@@ -66,6 +66,12 @@ export class UserController extends AdaptableController {
       // TODO: Better error here.
       throw undefined;
     }
+    // Defense-in-depth against NoSQL operator injection (CWE-943): ensure the
+    // token is a plain non-empty string so callers cannot pass {$ne:null} or
+    // {$regex:...} to match arbitrary users.
+    if (typeof token !== 'string' || token.length === 0) {
+      throw undefined;
+    }
 
     const query = { _email_verify_token: token };
     const updateFields = {
@@ -98,6 +104,10 @@ export class UserController extends AdaptableController {
   }
 
   async checkResetTokenValidity(token) {
+    // Defense-in-depth against NoSQL operator injection (CWE-943).
+    if (typeof token !== 'string' || token.length === 0) {
+      throw 'Failed to reset password: username / email / token is invalid';
+    }
     const results = await this.config.database.find(
       '_User',
       {
@@ -209,7 +219,7 @@ export class UserController extends AdaptableController {
       master,
       installationId,
       ip,
-      resendRequest: true
+      resendRequest: true,
     });
     if (!shouldSend) {
       return;
@@ -222,7 +232,12 @@ export class UserController extends AdaptableController {
     if (!aUser || aUser.emailVerified) {
       throw undefined;
     }
-    const generate = await this.regenerateEmailVerifyToken(aUser, req.auth?.isMaster, req.auth?.installationId, req.ip);
+    const generate = await this.regenerateEmailVerifyToken(
+      aUser,
+      req.auth?.isMaster,
+      req.auth?.installationId,
+      req.ip
+    );
     if (generate) {
       this.sendVerificationEmail(aUser, req);
     }
